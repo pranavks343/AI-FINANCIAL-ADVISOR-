@@ -1,10 +1,14 @@
 # frontend/streamlit_app/modules/news_fetcher.py
 from typing import Dict, Any
 import os
+import sys
+from pathlib import Path
 import requests
 from bs4 import BeautifulSoup
 
-NEWS_API_KEY = os.getenv("NEWS_API_KEY")
+# Add parent directory to path to import config
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from config import NEWS_API_KEY
 
 
 def newsapi_search(query: str, count: int = 10, language: str = "en") -> Dict[str, Any]:

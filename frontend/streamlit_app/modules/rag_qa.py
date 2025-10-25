@@ -1,8 +1,13 @@
 # frontend/streamlit_app/modules/rag_qa.py
 import os
+import sys
 from pathlib import Path
 from typing import List
 import tempfile
+
+# Add parent directory to path to import config
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from config import OPENAI_API_KEY
 
 # LangChain imports
 try:
@@ -37,12 +42,18 @@ def load_any(path: str):
     raise ValueError(f"Unsupported file type: {ext}")
 
 
-def split_docs(docs, chunk_size=1000, chunk_overlap=100):
-    """Split documents into chunks"""
+def split_docs(docs, chunk_size=800, chunk_overlap=200):
+    """Split documents into chunks with better overlap for retrieval"""
     if not LANGCHAIN_AVAILABLE:
         raise ImportError("LangChain is not installed")
     
-    splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+    # Smaller chunks with more overlap for better retrieval accuracy
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size, 
+        chunk_overlap=chunk_overlap,
+        separators=["\n\n", "\n", ". ", " ", ""],  # Better text splitting
+        length_function=len
+    )
     return splitter.split_documents(docs)
 
 
@@ -51,6 +62,9 @@ def build_or_update_index(index_name: str, file_paths: List[str]) -> str:
     if not LANGCHAIN_AVAILABLE:
         return "Error: LangChain is not installed"
     
+    if not OPENAI_API_KEY:
+        return "Error: OPENAI_API_KEY not configured"
+    
     try:
         all_chunks = []
         for p in file_paths:
@@ -58,7 +72,10 @@ def build_or_update_index(index_name: str, file_paths: List[str]) -> str:
             chunks = split_docs(docs)
             all_chunks.extend(chunks)
 
-        embeddings = OpenAIEmbeddings()
+        if not all_chunks:
+            return "Error: No content extracted from uploaded files"
+
+        embeddings = OpenAIEmbeddings(api_key=OPENAI_API_KEY)
         index_path = VECTOR_DIR / index_name
 
         if index_path.exists():
@@ -69,7 +86,7 @@ def build_or_update_index(index_name: str, file_paths: List[str]) -> str:
             vs = FAISS.from_documents(all_chunks, embeddings)
             vs.save_local(str(index_path))
 
-        return f"Index '{index_name}' updated with {len(all_chunks)} chunks."
+        return f"✅ Index '{index_name}' updated with {len(all_chunks)} chunks from {len(file_paths)} file(s)."
     except Exception as e:
         return f"Error building index: {str(e)}"
 
@@ -79,35 +96,78 @@ def list_indexes() -> List[str]:
     return [p.name for p in VECTOR_DIR.glob("*") if p.is_dir()]
 
 
+def delete_index(index_name: str) -> str:
+    """Delete an existing index"""
+    try:
+        import shutil
+        index_path = VECTOR_DIR / index_name
+        if index_path.exists():
+            shutil.rmtree(index_path)
+            return f"✅ Index '{index_name}' deleted successfully"
+        else:
+            return f"❌ Index '{index_name}' not found"
+    except Exception as e:
+        return f"❌ Error deleting index: {str(e)}"
+
+
 def query_index(index_name: str, question: str, model: str = "gpt-4o-mini") -> str:
     """Query an index with a question"""
     if not LANGCHAIN_AVAILABLE:
         return "Error: LangChain is not installed"
     
+    if not OPENAI_API_KEY:
+        return "Error: OPENAI_API_KEY not configured"
+    
     try:
-        embeddings = OpenAIEmbeddings()
+        embeddings = OpenAIEmbeddings(api_key=OPENAI_API_KEY)
         index_path = VECTOR_DIR / index_name
         if not index_path.exists():
-            return f"Index '{index_name}' not found. Build it first."
+            return f"❌ Index '{index_name}' not found. Build it first."
 
+        # Load vector store
         vs = FAISS.load_local(str(index_path), embeddings, allow_dangerous_deserialization=True)
-        retriever = vs.as_retriever(search_kwargs={"k": 5})
+        
+        # Use MMR (Maximum Marginal Relevance) for better diverse results
+        # Increase k to retrieve more documents
+        retriever = vs.as_retriever(
+            search_type="mmr",  # Better than similarity for diverse results
+            search_kwargs={
+                "k": 8,  # Retrieve more documents
+                "fetch_k": 20,  # Fetch more candidates for MMR
+                "lambda_mult": 0.7  # Balance between relevance and diversity
+            }
+        )
 
-        # Create a prompt template
-        template = """Use the following pieces of context to answer the question at the end. 
-        If you don't know the answer, just say that you don't know, don't try to make up an answer.
+        # Improved prompt template - more encouraging to use context
+        template = """You are a helpful financial advisor assistant. Answer the question based on the context provided below.
 
-        {context}
+Context from documents:
+{context}
 
-        Question: {question}
-        Answer:"""
+Question: {question}
+
+Instructions:
+- Use the information from the context above to answer the question
+- Provide a clear, detailed answer based on the context
+- If the context contains relevant information, use it to formulate your answer
+- Be helpful and informative
+- If the context doesn't contain enough information to fully answer the question, explain what you found and what's missing
+
+Answer:"""
         
         prompt = PromptTemplate.from_template(template)
-        llm = ChatOpenAI(model=model, temperature=0)
+        llm = ChatOpenAI(model=model, temperature=0.3, api_key=OPENAI_API_KEY)  # Slightly higher temp for better responses
         
-        # Create the chain using the new LCEL syntax
+        # Create the chain using LCEL syntax
         def format_docs(docs):
-            return "\n\n".join(doc.page_content for doc in docs)
+            if not docs:
+                return "No relevant documents found."
+            # Include source info for debugging
+            formatted = []
+            for i, doc in enumerate(docs, 1):
+                content = doc.page_content.strip()
+                formatted.append(f"[Document {i}]\n{content}")
+            return "\n\n".join(formatted)
         
         rag_chain = (
             {"context": retriever | format_docs, "question": RunnablePassthrough()}
@@ -116,9 +176,15 @@ def query_index(index_name: str, question: str, model: str = "gpt-4o-mini") -> s
             | StrOutputParser()
         )
         
-        return rag_chain.invoke(question)
+        answer = rag_chain.invoke(question)
+        
+        # Debug: Also show what documents were retrieved
+        retrieved_docs = retriever.invoke(question)
+        debug_info = f"\n\n_📚 Retrieved {len(retrieved_docs)} relevant document chunks_"
+        
+        return answer + debug_info
     except Exception as e:
-        return f"Error querying index: {str(e)}"
+        return f"❌ Error querying index: {str(e)}\n\nPlease ensure:\n1. The index was built successfully\n2. Your OpenAI API key is valid\n3. You have internet connection"
 
 
 def save_uploaded_files(uploaded_files) -> List[str]:

@@ -24,6 +24,8 @@ langchain-openai
 langchain-community
 langchain-text-splitters
 faiss-cpu
+pypdf  # Required for PDF loading in RAG
+unstructured  # Required for HTML loading in RAG
 
 # Utilities
 tqdm

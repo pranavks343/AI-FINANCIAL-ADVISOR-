@@ -1,0 +1,8 @@
+/* style.css */
+body {
+    background-color: #f7f7f7;
+}
+.stButton>button {
+    background-color: #4CAF50;
+    color: white;
+}

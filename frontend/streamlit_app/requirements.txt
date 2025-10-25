@@ -1,0 +1,30 @@
+# AI Financial Advisor - Frontend Requirements
+
+# Core dependencies
+openai>=1.0.0
+streamlit>=1.38.0
+python-dotenv
+
+# Financial data
+yfinance
+openbb
+pandas
+
+# News and web scraping
+requests
+beautifulsoup4
+
+# PDF processing for government data
+tabula-py
+PyMuPDF
+
+# LangChain and RAG (Knowledge Base)
+langchain
+langchain-openai
+langchain-community
+langchain-text-splitters
+faiss-cpu
+
+# Utilities
+tqdm
+
